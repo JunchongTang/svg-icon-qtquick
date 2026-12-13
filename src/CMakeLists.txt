@@ -1,5 +1,8 @@
 qt6_add_qml_module(SvgIcon
     STATIC
+    NO_GENERATE_PLUGIN_SOURCE
+    NO_PLUGIN_OPTIONAL
+    CLASS_NAME SvgIconPlugin
     URI SvgIcon
     VERSION 1.0
     RESOURCE_PREFIX "/qt/qml"
@@ -11,4 +14,7 @@ qt6_add_qml_module(SvgIcon
         SvgIcon.qml
 )
 
-target_link_libraries(SvgIcon PRIVATE Qt6::Quick)
+target_link_libraries(SvgIcon PRIVATE Qt6::Quick Qt6::Svg)
+
+target_sources(SvgIconplugin PRIVATE svgiconplugin.cpp)
+target_link_libraries(SvgIconplugin PRIVATE Qt6::Quick Qt6::Svg)

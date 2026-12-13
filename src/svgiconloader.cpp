@@ -1,6 +1,8 @@
 #include "svgiconloader.h"
 
+#include <QCache>
 #include <QFile>
+#include <QMutex>
 #include <QRegularExpression>
 #include <QStringView>
 #include <QXmlStreamReader>
@@ -128,24 +130,27 @@ QString urlToLocalPath(const QUrl &url)
 
 } // namespace
 
-SvgIconLoader::SvgIconLoader(QObject *parent)
-    : QObject(parent)
+QVariantMap SvgIconLoader::load(const QUrl &source) const
 {
+    return document(source);
 }
 
-QVariantMap SvgIconLoader::load(const QUrl &source)
+QVariantMap SvgIconLoader::document(const QUrl &source)
 {
-    const QString key = source.toString();
-    const auto cached = m_cache.constFind(key);
-    if (cached != m_cache.constEnd())
-        return cached.value();
+    // QML and asynchronous image requests share immutable geometry only.
+    static QMutex mutex;
+    static QCache<QUrl, QVariantMap> cache(512);
+    QMutexLocker lock(&mutex);
+    if (auto cached = cache.object(source))
+        return *cached;
 
     QVariantMap result{{u"d"_s, QString()}, {u"x"_s, 0.0}, {u"y"_s, 0.0},
                        {u"w"_s, 24.0}, {u"h"_s, 24.0}};
 
     QFile file(urlToLocalPath(source));
-    if (!key.isEmpty() && file.open(QIODevice::ReadOnly)) {
-        QStringList parts;
+    if (!source.isEmpty() && file.open(QIODevice::ReadOnly)) {
+        QStringList parts, strokes, fills;
+        QString rootFill, rootStroke;
         QXmlStreamReader xml(&file);
         while (!xml.atEnd()) {
             if (xml.readNext() != QXmlStreamReader::StartElement)
@@ -153,9 +158,11 @@ QVariantMap SvgIconLoader::load(const QUrl &source)
             const QStringView name = xml.name();
             const QXmlStreamAttributes a = xml.attributes();
             if (name == u"svg") {
+                rootFill = a.value(u"fill").toString();
+                rootStroke = a.value(u"stroke").toString();
                 const auto vb = a.value(u"viewBox").toString().split(
                     QRegularExpression(QStringLiteral("[\\s,]+")), Qt::SkipEmptyParts);
-                if (vb.size() == 4) {
+                if (vb.size() == 4 && vb[2].toDouble() > 0 && vb[3].toDouble() > 0) {
                     result[u"x"_s] = vb[0].toDouble();
                     result[u"y"_s] = vb[1].toDouble();
                     result[u"w"_s] = vb[2].toDouble();
@@ -163,13 +170,55 @@ QVariantMap SvgIconLoader::load(const QUrl &source)
                 }
             } else {
                 const QString d = elementToD(name, a);
-                if (!d.isEmpty())
+                if (d.isEmpty())
+                    continue;
+                const auto paint = [&](QStringView key, const QString &fallback) {
+                    return a.hasAttribute(key) ? a.value(key).toString() : fallback;
+                };
+                const QString fill = paint(u"fill", rootFill);
+                const QString stroke = paint(u"stroke", rootStroke);
+                // Keep legacy unstyled icons outlined. Explicit paint selects
+                // the channels tinted by the caller, including currentColor.
+                const bool outline = (stroke.isEmpty() && fill.isEmpty())
+                                     || (!stroke.isEmpty() && stroke != u"none");
+                const bool solid = !fill.isEmpty() && fill != u"none";
+                if (outline || solid)
                     parts << d;
+                if (outline)
+                    strokes << d;
+                if (solid)
+                    fills << d;
             }
         }
-        result[u"d"_s] = parts.join(u' ');
+        if (!xml.hasError()) {
+            result[u"d"_s] = parts.join(u' ');
+            result[u"stroke"_s] = strokes.join(u' ');
+            result[u"fill"_s] = fills.join(u' ');
+            cache.insert(source, new QVariantMap(result));
+        }
     }
 
-    m_cache.insert(key, result);
     return result;
+}
+
+QUrl SvgIcons::source(const QUrl &file, int size, const QColor &color,
+                      const QVariantMap &options) const
+{
+    if (file.isEmpty() || size <= 0)
+        return {};
+    const auto rgba = [](QColor value) { return QString::number(value.rgba(), 16); };
+    const auto channel = [&](QString key) {
+        const auto value = options.value(key).value<QColor>();
+        return value.isValid() ? rgba(value) : u"auto"_s;
+    };
+    // URL-safe path segments keep resource names and colors out of URL fragments.
+    const QByteArray encoded = file.toEncoded().toBase64(QByteArray::Base64UrlEncoding
+                                                         | QByteArray::OmitTrailingEquals);
+    const QStringList fields{
+        QString::number(size), rgba(color), channel(u"strokeColor"_s), channel(u"fillColor"_s),
+        num(options.value(u"strokeWidth"_s, 2).toDouble()),
+        QString::number(options.value(u"absoluteStrokeWidth"_s).toBool()),
+        QString::number(options.value(u"mirror"_s).toBool()), QString::fromLatin1(encoded)
+    };
+    return QUrl(u"image://svgicon/"_s + fields.join(u'/'));
 }
