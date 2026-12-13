@@ -10,11 +10,18 @@ qt6_add_qml_module(SvgIcon
     SOURCES
         svgiconloader.h
         svgiconloader.cpp
+        svgicons.h
+        svgicons.cpp
     QML_FILES
         SvgIcon.qml
 )
 
-target_link_libraries(SvgIcon PRIVATE Qt6::Quick Qt6::Svg)
+target_link_libraries(SvgIcon PRIVATE Qt6::Quick)
 
-target_sources(SvgIconplugin PRIVATE svgiconplugin.cpp)
+target_sources(SvgIconplugin PRIVATE
+    svgiconplugin.h
+    svgiconplugin.cpp
+    svgiconimageprovider.h
+    svgiconimageprovider.cpp
+)
 target_link_libraries(SvgIconplugin PRIVATE Qt6::Quick Qt6::Svg)
